@@ -1,10 +1,6 @@
 name: OLX Daily Scraper
 
 on:
-  schedule:
-    # 2:13 AM UTC = 7:13 AM Pakistan Standard Time (PKT)
-    # Early morning run to beat the rush
-    - cron: '13 2 * * *'
   # Allow manual trigger from GitHub UI
   workflow_dispatch:
 
