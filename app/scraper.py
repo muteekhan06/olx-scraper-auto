@@ -257,12 +257,47 @@ def build_list_page_url(base_url: str, page: int, extra_filter_tokens: Optional[
     return urlunsplit((split.scheme, split.netloc, split.path, new_query, split.fragment))
 
 
+def _is_security_check_page(driver: webdriver.Chrome) -> bool:
+    """Detect whether OLX is showing its Security Check page."""
+    try:
+        title = (driver.title or "").strip().lower()
+    except Exception:
+        return False
+    return "security check" in title
+
+
+def _handle_security_check(
+    driver: webdriver.Chrome,
+    interactive: bool,
+    progress_callback: Optional[Callable] = None,
+) -> bool:
+    """
+    If OLX shows a Security Check page:
+    - In interactive mode, pause so the user can complete it manually in the visible browser.
+    - In non-interactive mode, report the block clearly.
+    Returns True if the page was a security check and the user chose to continue.
+    """
+    if not _is_security_check_page(driver):
+        return False
+
+    if not interactive:
+        if progress_callback:
+            progress_callback("Blocked by OLX Security Check page (requires manual verification in a visible browser).")
+        return False
+
+    if progress_callback:
+        progress_callback("🔒 OLX Security Check detected in Chrome. Complete it in the browser window, then press ENTER here to continue...")
+    input("\n🔒 Complete the OLX Security Check in the open Chrome window, then press ENTER to continue...")
+    return True
+
+
 def scrape_list_page(
     driver: webdriver.Chrome,
     url: str,
     max_items: Optional[int] = None,
     progress_callback: Optional[Callable] = None,
     max_retries: int = 3,
+    interactive: bool = False,
 ) -> List[Dict[str, str]]:
     """
     Scrape a single list page for basic listing info.
@@ -300,14 +335,27 @@ def scrape_list_page(
             progress_callback(f"Failed to connect after {max_retries} attempts: {last_error}")
         return []
     
+    if _handle_security_check(driver, interactive=interactive, progress_callback=progress_callback):
+        sleep_jitter(0.5, 1.0)
+
     try:
         WebDriverWait(driver, SCRAPER_CONFIG.PAGE_WAIT).until(
             EC.presence_of_element_located((By.CSS_SELECTOR, 'a[href*="/item/"][href*="iid-"]'))
         )
     except TimeoutException:
-        if progress_callback:
-            progress_callback("No listings found on page (timeout)")
-        return []
+        if _handle_security_check(driver, interactive=interactive, progress_callback=progress_callback):
+            try:
+                WebDriverWait(driver, SCRAPER_CONFIG.PAGE_WAIT).until(
+                    EC.presence_of_element_located((By.CSS_SELECTOR, 'a[href*="/item/"][href*="iid-"]'))
+                )
+            except TimeoutException:
+                if progress_callback:
+                    progress_callback("No listings found on page (timeout after manual verification)")
+                return []
+        else:
+            if progress_callback:
+                progress_callback("No listings found on page (timeout)")
+            return []
     
     scroll_page(driver)
     
@@ -509,7 +557,13 @@ def extract_ad_id(soup: BeautifulSoup) -> str:
     return m.group(1).strip() if m else ""
 
 
-def extract_detail(driver: webdriver.Chrome, url: str, max_retries: int = 3) -> Dict[str, str]:
+def extract_detail(
+    driver: webdriver.Chrome,
+    url: str,
+    max_retries: int = 3,
+    interactive: bool = False,
+    progress_callback: Optional[Callable] = None,
+) -> Dict[str, str]:
     """
     Extract detailed information from a listing page.
     
@@ -536,6 +590,9 @@ def extract_detail(driver: webdriver.Chrome, url: str, max_retries: int = 3) -> 
                     continue
             raise
     
+    if _handle_security_check(driver, interactive=interactive, progress_callback=progress_callback):
+        sleep_jitter(0.5, 1.0)
+
     try:
         # Wait for the TITLE to appear - this confirms meaningful content is loaded
         # Waiting just for 'body' is too risky on fast connections
@@ -654,6 +711,7 @@ def scrape_listings(
     selected_locations: Optional[List[str]] = None,
     filter_tokens: str = "",
     custom_search_url: str = "",
+    interactive: bool = False,
 ) -> List[Dict[str, str]]:
     """
     Main scraping function - collects listings from multiple Lahore locations.
@@ -711,6 +769,11 @@ def scrape_listings(
             progress_callback(f"Applying OLX filter tokens: {','.join(parsed_filter_tokens)}")
     
     all_results: List[Dict[str, str]] = []
+    shared_driver: Optional[webdriver.Chrome] = None
+    if interactive:
+        if progress_callback:
+            progress_callback("Opening visible Chrome window for interactive local session...")
+        shared_driver = build_driver(headless=False)
     
     # Scrape each location sequentially for safety and reliability
     def scrape_single_location(location_key: str, location_info: dict) -> List[Dict[str, str]]:
@@ -720,7 +783,7 @@ def scrape_listings(
         if progress_callback:
             progress_callback(f"📍 {location_name}: Starting scrape (target: {max_listings_per_location} listings)...")
         
-        master_driver = build_driver(headless=True)
+        master_driver = shared_driver or build_driver(headless=True)
         all_basics: List[Dict[str, str]] = []
         
         try:
@@ -735,7 +798,13 @@ def scrape_listings(
                 if progress_callback:
                     progress_callback(f"📍 {location_name}: Page {page}/{max_pages}...")
                 
-                basics = scrape_list_page(master_driver, url, max_items=24, progress_callback=progress_callback)
+                basics = scrape_list_page(
+                    master_driver,
+                    url,
+                    max_items=24,
+                    progress_callback=progress_callback,
+                    interactive=interactive,
+                )
                 
                 if not basics:
                     if progress_callback:
@@ -753,10 +822,11 @@ def scrape_listings(
                 sleep_jitter(SCRAPER_CONFIG.MIN_REQUEST_DELAY, SCRAPER_CONFIG.MAX_REQUEST_DELAY)
         
         finally:
-            try:
-                master_driver.quit()
-            except Exception:
-                pass
+            if shared_driver is None:
+                try:
+                    master_driver.quit()
+                except Exception:
+                    pass
         
         if not all_basics:
             if progress_callback:
@@ -768,12 +838,17 @@ def scrape_listings(
         
         # Phase 2: Scrape details sequentially for this location (safe, no conflicts)
         location_results: List[Dict[str, str]] = []
-        detail_driver = build_driver(headless=True)
+        detail_driver = shared_driver or build_driver(headless=True)
         
         try:
             for idx, item in enumerate(all_basics):
                 try:
-                    detail = extract_detail(detail_driver, item["Link"])
+                    detail = extract_detail(
+                        detail_driver,
+                        item["Link"],
+                        interactive=interactive,
+                        progress_callback=progress_callback,
+                    )
                 except Exception as e:
                     detail = {"Link": item.get("Link", ""), "error": str(e)}
                     if progress_callback:
@@ -807,10 +882,11 @@ def scrape_listings(
                 else:
                     sleep_jitter(SCRAPER_CONFIG.MIN_REQUEST_DELAY, SCRAPER_CONFIG.MAX_REQUEST_DELAY)
         finally:
-            try:
-                detail_driver.quit()
-            except Exception:
-                pass
+            if shared_driver is None:
+                try:
+                    detail_driver.quit()
+                except Exception:
+                    pass
         
         if progress_callback:
             progress_callback(f"✅ {location_name}: Completed! {len(location_results)} listings scraped.")
@@ -818,14 +894,21 @@ def scrape_listings(
         return location_results
     
     # Scrape locations sequentially (safe, no WebDriver conflicts)
-    for location_key, location_info in locations_to_scrape.items():
-        try:
-            location_results = scrape_single_location(location_key, location_info)
-            all_results.extend(location_results)
-        except Exception as e:
-            location_name = location_info["name"]
-            if progress_callback:
-                progress_callback(f"❌ {location_name}: Error - {e}")
+    try:
+        for location_key, location_info in locations_to_scrape.items():
+            try:
+                location_results = scrape_single_location(location_key, location_info)
+                all_results.extend(location_results)
+            except Exception as e:
+                location_name = location_info["name"]
+                if progress_callback:
+                    progress_callback(f"❌ {location_name}: Error - {e}")
+    finally:
+        if shared_driver is not None:
+            try:
+                shared_driver.quit()
+            except Exception:
+                pass
     
     if progress_callback:
         progress_callback(f"🎉 All locations complete! Total: {len(all_results)} listings from {len(locations_to_scrape)} location(s).")

@@ -99,6 +99,10 @@ def main():
     LOCATIONS = os.environ.get("LOCATIONS", "all")
     FILTER_TOKENS = os.environ.get("FILTER_TOKENS", "")
     CUSTOM_SEARCH_URL = os.environ.get("CUSTOM_SEARCH_URL", "")
+    INTERACTIVE = (
+        "--interactive" in sys.argv
+        or os.environ.get("INTERACTIVE", "").strip().lower() in {"1", "true", "yes"}
+    )
     
     stats = {
         "count": 0,
@@ -134,6 +138,9 @@ def main():
         if FILTER_TOKENS:
             log(f"🧩 Applying OLX filters: {FILTER_TOKENS}")
         
+        if INTERACTIVE:
+            log("🖥️ Interactive Mode enabled: visible Chrome window will pause for manual verification if needed.")
+
         # 1. Scrape Listings
         log("Phase 1: Discovery (Scraping Listings & Details)")
         listings = scrape_listings(
@@ -143,6 +150,7 @@ def main():
             selected_locations=selected_locations,
             filter_tokens=FILTER_TOKENS,
             custom_search_url=CUSTOM_SEARCH_URL,
+            interactive=INTERACTIVE,
         )
         
         if not listings:
