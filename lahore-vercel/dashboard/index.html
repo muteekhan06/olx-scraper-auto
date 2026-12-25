@@ -595,7 +595,7 @@
           <div class="hr"></div>
 
           <button class="btn-run" id="runBtn" onclick="runLahore()">
-            Run Lahore Scrape
+            Start Scraping
           </button>
           <div id="runMsg" class="msg"></div>
 
@@ -1006,8 +1006,12 @@ async function runLahore() {
     return;
   }
   var filterTokens = buildFilterTokens();
+  if (!filterTokens) {
+    setMsg("runMsg", "⚠ Apply at least one filter (price range, brand, or colour) before starting scraping", "warn");
+    return;
+  }
   var btn = document.getElementById("runBtn");
-  btn.disabled = true; btn.textContent = "Dispatching…";
+  btn.disabled = true; btn.textContent = "Starting…";
   try {
     var r = await fetch("/api/run-lahore", {
       method: "POST",
@@ -1023,12 +1027,12 @@ async function runLahore() {
     });
     var d = await r.json();
     if (!r.ok) { setMsg("runMsg", d.error || "Dispatch failed", "err"); return; }
-    setMsg("runMsg", "✓ Dispatched — " + areas.length + " location" + (areas.length > 1 ? "s" : ""), "ok");
+    setMsg("runMsg", "✓ Scraping started — " + areas.length + " location" + (areas.length > 1 ? "s" : "") + " with filters applied", "ok");
     setTimeout(function() { loadRuns(false); }, 3000);
   } catch (err) {
     setMsg("runMsg", "Network error — please retry", "err");
   } finally {
-    btn.disabled = false; btn.textContent = "Run Lahore Scrape";
+    btn.disabled = false; btn.textContent = "Start Scraping";
   }
 }
 

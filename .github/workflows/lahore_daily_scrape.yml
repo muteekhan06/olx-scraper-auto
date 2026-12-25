@@ -1,9 +1,6 @@
 name: OLX Lahore Daily Scraper
 
 on:
-  schedule:
-    # 1:00 AM UTC = 6:00 AM Pakistan Standard Time (PKT)
-    - cron: '0 1 * * *'
   workflow_dispatch:
     inputs:
       areas:
@@ -19,7 +16,7 @@ on:
         required: true
         default: "15"
       filter_tokens:
-        description: "Optional OLX filter tokens (comma-separated), e.g. price_min_1000000,make_eq_toyota"
+        description: "Required OLX filter tokens (comma-separated) unless custom_search_url is set, e.g. price_min_1000000,make_eq_toyota"
         required: false
         default: ""
       custom_search_url:
@@ -80,6 +77,9 @@ jobs:
               echo "Invalid filter_tokens format. Use comma-separated tokens only."
               exit 1
             fi
+          elif [ -z "$RAW_CUSTOM_URL" ]; then
+            echo "At least one filter (price, brand, or colour) or custom_search_url is required to start Lahore scraping."
+            exit 1
           fi
           echo "FILTER_TOKENS=$RAW_FILTERS" >> "$GITHUB_ENV"
 

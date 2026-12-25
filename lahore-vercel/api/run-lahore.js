@@ -147,6 +147,11 @@ module.exports = async (req, res) => {
     return;
   }
 
+  if (!filterTokens && !customSearchUrl) {
+    json(res, 400, { error: "Apply at least one filter (price range, brand, or exterior colour) before starting scraping." });
+    return;
+  }
+
   const cfg = getGithubConfig(githubToken);
 
   try {
